@@ -13,6 +13,19 @@
   window.__aaTap = true;
   window.__aaHits = [];
 
+  // Keep the browser's own console methods. Many sites wrap console (loggers, error monitoring),
+  // which breaks %c styling, misattributes the source line, and may forward these logs to the site's logging.
+  const C = {};
+  for (const m of ['log', 'table', 'groupCollapsed', 'groupEnd']) C[m] = console[m].bind(console);
+
+  // Console filter tag: type "AATAP" in the Console filter box to show only these logs
+  // ("AATAP-AA" for AppMeasurement hits only, "AATAP-WEBSDK" for Web SDK hits only).
+  const TAG = 'AATAP';
+
+  // Extra variables to show on the summary line, keyed by link name (pev2) of s.tl hits.
+  // Use AppMeasurement param names: v67 = eVar67, c10 = prop10, etc.
+  const SUMMARY_EXTRAS = { 'button-click': ['v67'] };
+
   const AA_RE = /\/b\/ss\//;
   const EDGE_RE = /\/ee\/(?:[\w-]+\/)?v\d+\/(?:interact|collect)/;
   const STYLE_AA = 'background:#d4145a;color:#fff;padding:1px 5px;border-radius:3px';
@@ -64,12 +77,14 @@
       ? `s.tl ${sp.get('pe')} "${sp.get('pev2') || ''}"`
       : `s.t "${sp.get('pageName') || ''}"`;
     const ev = sp.get('events') ? ` events=${sp.get('events')}` : '';
+    const extra = (SUMMARY_EXTRAS[sp.get('pev2')] || [])
+      .map((k) => ` ${friendly(k) || k}=${sp.has(k) ? sp.get(k) : '(not set)'}`).join('');
     const rows = parseAA(qs);
     window.__aaHits.push({ kind: 'AA', rsid, type, params: rows, url });
-    console.groupCollapsed(`%cAA%c ${rsid} · ${type}${ev}`, STYLE_AA, '');
-    console.table(rows);
-    console.log('raw:', url, body || '');
-    console.groupEnd();
+    C.groupCollapsed(`%c${TAG}-AA%c ${rsid} · ${type}${ev}${extra}`, STYLE_AA, '');
+    C.table(rows);
+    C.log(`${TAG} raw:`, url, body || '');
+    C.groupEnd();
   }
 
   function logEdge(url, body) {
@@ -79,16 +94,16 @@
     const types = events.map((e) => (e.xdm && e.xdm.eventType) || '?').join(', ');
     const endpoint = new URL(url, location.href).pathname.split('/').pop();
     window.__aaHits.push({ kind: 'WebSDK', endpoint, types, payload: data || body, url });
-    console.groupCollapsed(`%cWeb SDK%c ${endpoint} · ${types || '(no events)'}`, STYLE_EDGE, '');
+    C.groupCollapsed(`%c${TAG}-WEBSDK%c ${endpoint} · ${types || '(no events)'}`, STYLE_EDGE, '');
     events.forEach((e, i) => {
       const aa = e.data && e.data.__adobe && e.data.__adobe.analytics;
-      if (aa) { console.log(`event[${i}] data.__adobe.analytics:`); console.table(aa); }
+      if (aa) { C.log(`${TAG} event[${i}] data.__adobe.analytics:`); C.table(aa); }
       const xa = e.xdm && e.xdm._experience && e.xdm._experience.analytics;
-      if (xa) console.log(`event[${i}] xdm._experience.analytics:`, xa);
-      console.log(`event[${i}] xdm:`, e.xdm);
+      if (xa) C.log(`${TAG} event[${i}] xdm._experience.analytics:`, xa);
+      C.log(`${TAG} event[${i}] xdm:`, e.xdm);
     });
-    console.log('raw:', url, data || body || '');
-    console.groupEnd();
+    C.log(`${TAG} raw:`, url, data || body || '');
+    C.groupEnd();
   }
 
   function withBody(body, cb) {
@@ -142,5 +157,5 @@
   XMLHttpRequest.prototype.open = function (method, url) { this.__aaUrl = url; return xo.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function (body) { if (this.__aaUrl) capture(this.__aaUrl, body); return xs.apply(this, arguments); };
 
-  console.log('%cAA Tap%c active: Adobe Analytics and Web SDK hits will be logged here.', STYLE_AA, '');
+  C.log(`%c${TAG}%c active: Adobe Analytics and Web SDK hits will be logged here. Filter the Console by "${TAG}".`, STYLE_AA, '');
 })();
