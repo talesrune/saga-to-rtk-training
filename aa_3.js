@@ -1,14 +1,20 @@
-console.table([...document.querySelectorAll('iframe')].map((f, i) => {
-  try {
-    const w = f.contentWindow;
-    return {
-      i,
-      src: f.src,
-      digitalData: w.digitalData,
-      hasTags: !!w._satellite,
-      hasAppMeasurement: typeof w.s_gi === 'function'
-    };
-  } catch (e) {
-    return { i, src: f.src, error: 'cross-origin' };
-  }
-}));
+(() => {
+  const w = document.querySelectorAll('iframe')[0].contentWindow;
+  const snap = (v) => JSON.parse(JSON.stringify(v ?? null));
+  let current = w.digitalData;
+
+  Object.defineProperty(w, 'digitalData', {
+    configurable: true,
+    get() { return current; },
+    set(next) {
+      if (next === null) {
+        console.log('digitalData being cleared. Last value:', snap(current));
+      } else {
+        console.log('digitalData set:', snap(next));
+      }
+      console.trace();
+      current = next;
+    }
+  });
+  console.log('Watching digitalData in iframe 0');
+})();
