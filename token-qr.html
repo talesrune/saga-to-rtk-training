@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- No network at all: whatever you paste can't leave this computer. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Token to QR</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f6f8;
+    --fg: #1c1c22;
+    --muted: #5f6070;
+    --card: #ffffff;
+    --line: #d4d4dc;
+    --accent: #4a5c8c;
+    --warn: #9a5b00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #131318;
+      --fg: #e6e6ee;
+      --muted: #a0a0b0;
+      --card: #1d1d24;
+      --line: #383844;
+      --accent: #b5c4f0;
+      --warn: #f0b860;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  /* Text on the left, the code on the right, sized to the window: the whole code must be on screen to scan. */
+  main {
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: 24px;
+    display: grid;
+    grid-template-columns: minmax(280px, 400px) minmax(0, 1fr);
+    gap: 32px;
+    align-items: start;
+  }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { margin: 0 0 12px; color: var(--muted); }
+  textarea {
+    width: 100%;
+    min-height: 200px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    color: var(--fg);
+    font: 13px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    word-break: break-all;
+    resize: vertical;
+  }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0 16px; }
+  #count { font-variant-numeric: tabular-nums; }
+  #note { color: var(--warn); }
+  button {
+    font: inherit;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--fg);
+    cursor: pointer;
+  }
+  #code { display: flex; justify-content: center; position: sticky; top: 24px; }
+  /* The code itself is always black on white, with its quiet zone, in light and dark mode. */
+  canvas { background: #fff; image-rendering: pixelated; max-width: 100%; height: auto; }
+  #empty { text-align: center; padding: 48px 0; }
+  .tip { font-size: 14px; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 16px; }
+    /* One column: the code goes first, so all of it is on screen without scrolling. */
+    #code { order: -1; position: static; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <section>
+    <h1>Token → QR code</h1>
+    <p>Paste the text, then photograph the code with Monke's Scan tab. The QR code is read exactly, unlike OCR.</p>
+    <textarea id="text" spellcheck="false" autocomplete="off" autocapitalize="off" autofocus
+              placeholder="Paste here"></textarea>
+    <div class="row">
+      <span id="count"></span>
+      <span id="note"></span>
+      <button id="clear" type="button">Clear</button>
+    </div>
+    <p class="tip">Get all four corners of the code in the photo, straight on, close enough that it fills most of
+       the frame. Too blurry? Step back a little so the camera can focus. On a small screen, press F11 (full
+       screen) to make the code bigger.</p>
+    <p class="tip">This page works offline and is blocked from using the network, so the text stays on this
+       computer. Nothing is saved: close the tab when you're done.</p>
+  </section>
+  <div id="code"><canvas id="qr" hidden></canvas><p id="empty">The QR code appears here.</p></div>
+</main>
+<script>
+"use strict";
+
+// --- QR encoder: byte mode, versions 1-40. The algorithm follows Project Nayuki's
+// QR Code generator (MIT License), https://www.nayuki.io/page/qr-code-generator-library
+const QR = (() => {
+  // Per error correction level (L, M, Q, H) and version: error correction codewords per block, and blocks.
+  const ECC_PER_BLOCK = [
+    [-1, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+    [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28],
+    [-1, 13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+    [-1, 17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30],
+  ];
+  const NUM_BLOCKS = [
+    [-1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25],
+    [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49],
+    [-1, 1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68],
+    [-1, 1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81],
+  ];
+  const FORMAT_BITS = [1, 0, 3, 2]; // L, M, Q, H
+
+  function rawDataModules(ver) {
+    let result = (16 * ver + 128) * ver + 64;
+    if (ver >= 2) {
+      const n = Math.floor(ver / 7) + 2;
+      result -= (25 * n - 10) * n - 55;
+      if (ver >= 7) result -= 36;
+    }
+    return result;
+  }
+
+  function dataCodewords(ver, level) {
+    return Math.floor(rawDataModules(ver) / 8) - ECC_PER_BLOCK[level][ver] * NUM_BLOCKS[level][ver];
+  }
+
+  function gfMultiply(x, y) {
+    let z = 0;
+    for (let i = 7; i >= 0; i--) {
+      z = (z << 1) ^ ((z >>> 7) * 0x11d);
+      z ^= ((y >>> i) & 1) * x;
+    }
+    return z;
+  }
+
+  function rsDivisor(degree) {
+    const result = new Array(degree).fill(0);
+    result[degree - 1] = 1;
+    let root = 1;
+    for (let i = 0; i < degree; i++) {
+      for (let j = 0; j < result.length; j++) {
+        result[j] = gfMultiply(result[j], root);
+        if (j + 1 < result.length) result[j] ^= result[j + 1];
+      }
+      root = gfMultiply(root, 0x02);
+    }
+    return result;
+  }
+
+  function rsRemainder(data, divisor) {
+    const result = divisor.map(() => 0);
+    for (const b of data) {
+      const factor = b ^ result.shift();
+      result.push(0);
+      divisor.forEach((coef, i) => { result[i] ^= gfMultiply(coef, factor); });
+    }
+    return result;
+  }
+
+  function alignmentPositions(ver, size) {
+    if (ver === 1) return [];
+    const n = Math.floor(ver / 7) + 2;
+    const step = Math.floor((ver * 8 + n * 3 + 5) / (n * 4 - 4)) * 2;
+    const result = [6];
+    for (let pos = size - 7; result.length < n; pos -= step) result.splice(1, 0, pos);
+    return result;
+  }
+
+  /**
+   * Encodes text (as UTF-8) at error correction level "L", "M", "Q" or "H", or a stronger one when it fits in
+   * the same size. Returns { size, dark: boolean[y][x], version, level }, or null when it's too long.
+   */
+  function encode(text, minLevel) {
+    const bytes = new TextEncoder().encode(text);
+    let level = "LMQH".indexOf(minLevel);
+    let ver = 1;
+    let needed;
+    for (;; ver++) {
+      if (ver > 40) return null;
+      const countBits = ver < 10 ? 8 : 16;
+      needed = 4 + countBits + bytes.length * 8;
+      if (bytes.length < (1 << countBits) && needed <= dataCodewords(ver, level) * 8) break;
+    }
+    for (let up = level + 1; up < 4; up++) if (needed <= dataCodewords(ver, up) * 8) level = up;
+
+    // Data bits: byte mode, length, the bytes, a terminator, then padding.
+    const bits = [];
+    const put = (value, length) => { for (let i = length - 1; i >= 0; i--) bits.push((value >>> i) & 1); };
+    put(0x4, 4);
+    put(bytes.length, ver < 10 ? 8 : 16);
+    for (const b of bytes) put(b, 8);
+    const capacity = dataCodewords(ver, level) * 8;
+    put(0, Math.min(4, capacity - bits.length));
+    put(0, (8 - (bits.length % 8)) % 8);
+    for (let pad = 0xec; bits.length < capacity; pad ^= 0xec ^ 0x11) put(pad, 8);
+    const data = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0;
+      for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+      data.push(b);
+    }
+
+    // Split into blocks, add Reed-Solomon error correction to each, and interleave.
+    const numBlocks = NUM_BLOCKS[level][ver];
+    const eccLength = ECC_PER_BLOCK[level][ver];
+    const rawCodewords = Math.floor(rawDataModules(ver) / 8);
+    const numShort = numBlocks - (rawCodewords % numBlocks);
+    const shortLength = Math.floor(rawCodewords / numBlocks);
+    const divisor = rsDivisor(eccLength);
+    const blocks = [];
+    for (let i = 0, k = 0; i < numBlocks; i++) {
+      const block = data.slice(k, k + shortLength - eccLength + (i < numShort ? 0 : 1));
+      k += block.length;
+      const ecc = rsRemainder(block, divisor);
+      if (i < numShort) block.push(0);
+      blocks.push(block.concat(ecc));
+    }
+    const codewords = [];
+    for (let i = 0; i < blocks[0].length; i++) {
+      blocks.forEach((block, j) => {
+        if (i !== shortLength - eccLength || j >= numShort) codewords.push(block[i]);
+      });
+    }
+
+    // Function patterns: timing, finders, alignment, format and version information.
+    const size = ver * 4 + 17;
+    const dark = Array.from({ length: size }, () => new Array(size).fill(false));
+    const fixed = Array.from({ length: size }, () => new Array(size).fill(false));
+    const set = (x, y, isDark) => { dark[y][x] = isDark; fixed[y][x] = true; };
+    for (let i = 0; i < size; i++) {
+      set(6, i, i % 2 === 0);
+      set(i, 6, i % 2 === 0);
+    }
+    const finder = (cx, cy) => {
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          const x = cx + dx;
+          const y = cy + dy;
+          const dist = Math.max(Math.abs(dx), Math.abs(dy));
+          if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, dist !== 2 && dist !== 4);
+        }
+      }
+    };
+    finder(3, 3);
+    finder(size - 4, 3);
+    finder(3, size - 4);
+    const align = alignmentPositions(ver, size);
+    const n = align.length;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === n - 1) || (i === n - 1 && j === 0)) continue;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) set(align[i] + dx, align[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+        }
+      }
+    }
+    const drawFormat = (mask) => {
+      const value = (FORMAT_BITS[level] << 3) | mask;
+      let rem = value;
+      for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      const all = ((value << 10) | rem) ^ 0x5412;
+      const bit = (i) => ((all >>> i) & 1) !== 0;
+      for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+      set(8, 7, bit(6));
+      set(8, 8, bit(7));
+      set(7, 8, bit(8));
+      for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+      for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+      for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+      set(8, size - 8, true);
+    };
+    drawFormat(0);
+    if (ver >= 7) {
+      let rem = ver;
+      for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+      const all = (ver << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const isDark = ((all >>> i) & 1) !== 0;
+        const a = size - 11 + (i % 3);
+        const b = Math.floor(i / 3);
+        set(a, b, isDark);
+        set(b, a, isDark);
+      }
+    }
+
+    // Codewords in a zigzag, two columns at a time, from the bottom right.
+    let index = 0;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < size; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const x = right - j;
+          const upward = ((right + 1) & 2) === 0;
+          const y = upward ? size - 1 - vert : vert;
+          if (!fixed[y][x] && index < codewords.length * 8) {
+            dark[y][x] = ((codewords[index >>> 3] >>> (7 - (index & 7))) & 1) !== 0;
+            index++;
+          }
+        }
+      }
+    }
+
+    // Pick the mask that leaves the fewest patterns that confuse scanners.
+    const masks = [
+      (x, y) => (x + y) % 2 === 0,
+      (x, y) => y % 2 === 0,
+      (x, y) => x % 3 === 0,
+      (x, y) => (x + y) % 3 === 0,
+      (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+      (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+      (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+      (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+    ];
+    const applyMask = (m) => {
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) if (!fixed[y][x] && masks[m](x, y)) dark[y][x] = !dark[y][x];
+      }
+    };
+    const penalty = () => {
+      let score = 0;
+      const scanLine = (get) => {
+        let run = 1;
+        for (let i = 1; i <= size; i++) {
+          if (i < size && get(i) === get(i - 1)) {
+            run++;
+          } else {
+            if (run >= 5) score += 3 + (run - 5);
+            run = 1;
+          }
+        }
+        for (let i = 0; i + 11 <= size; i++) {
+          let pattern = 0;
+          for (let k = 0; k < 11; k++) pattern = (pattern << 1) | (get(i + k) ? 1 : 0);
+          if (pattern === 0b10111010000 || pattern === 0b00001011101) score += 40;
+        }
+      };
+      for (let y = 0; y < size; y++) scanLine((i) => dark[y][i]);
+      for (let x = 0; x < size; x++) scanLine((i) => dark[i][x]);
+      for (let y = 0; y < size - 1; y++) {
+        for (let x = 0; x < size - 1; x++) {
+          const c = dark[y][x];
+          if (c === dark[y][x + 1] && c === dark[y + 1][x] && c === dark[y + 1][x + 1]) score += 3;
+        }
+      }
+      let darkCount = 0;
+      for (const row of dark) for (const d of row) if (d) darkCount++;
+      const total = size * size;
+      score += Math.max(0, Math.ceil(Math.abs(darkCount * 20 - total * 10) / total) - 1) * 10;
+      return score;
+    };
+    let best = 0;
+    let bestScore = Infinity;
+    for (let m = 0; m < 8; m++) {
+      applyMask(m);
+      drawFormat(m);
+      const score = penalty();
+      if (score < bestScore) {
+        best = m;
+        bestScore = score;
+      }
+      applyMask(m);
+    }
+    applyMask(best);
+    drawFormat(best);
+    return { size, dark, version: ver, level: "LMQH"[level] };
+  }
+
+  return { encode, dataCodewords };
+})();
+// --- end QR encoder
+
+const input = document.getElementById("text");
+const canvas = document.getElementById("qr");
+const empty = document.getElementById("empty");
+const count = document.getElementById("count");
+const note = document.getElementById("note");
+let current = null;
+
+function render() {
+  if (!current) return;
+  const quiet = 4;
+  const modules = current.size + quiet * 2;
+  // As big as fits in the window, so the whole code is on screen at once.
+  const room = Math.min(canvas.parentElement.clientWidth, window.innerHeight - 48) * window.devicePixelRatio;
+  const scale = Math.max(2, Math.floor(room / modules));
+  canvas.width = canvas.height = modules * scale;
+  canvas.style.width = (modules * scale) / window.devicePixelRatio + "px";
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#000";
+  for (let y = 0; y < current.size; y++) {
+    for (let x = 0; x < current.size; x++) {
+      if (current.dark[y][x]) ctx.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+    }
+  }
+}
+
+function update() {
+  const text = input.value.trim();
+  note.textContent = "";
+  if (!text) {
+    current = null;
+    count.textContent = "";
+    canvas.hidden = true;
+    empty.hidden = false;
+    return;
+  }
+  const chars = [...text].length;
+  count.textContent = `${chars} characters`;
+  if (/\s/.test(token ?? text)) note.textContent = "Has spaces or line breaks in it. Is that right?";
+  current = QR.encode(text, "M") || QR.encode(text, "L");
+  if (!current) {
+    note.textContent = "Too long for one QR code (about 2,900 characters at most).";
+    canvas.hidden = true;
+    empty.hidden = false;
+    return;
+  }
+  canvas.hidden = false;
+  empty.hidden = true;
+  render();
+}
+
+// After a paste the browser scrolls to keep the text box's cursor in view, which on a narrow window can push
+// the top of the code off screen. Done pasting: leave the text box and show the whole code.
+function showCode() {
+  if (!current) return;
+  input.blur();
+  canvas.scrollIntoView({ block: "nearest" });
+}
+
+input.addEventListener("input", update);
+input.addEventListener("paste", () => setTimeout(showCode, 0));
+window.addEventListener("resize", render);
+document.getElementById("clear").addEventListener("click", () => {
+  input.value = "";
+  update();
+  input.focus();
+});
+update();
+</script>
+</body>
+</html>
